@@ -109,6 +109,9 @@
       if (item.verified === true && item.verifiedLabel === VERIFIED_LABEL) {
         validItem.verified = true;
       }
+      if (item.expired === true) {
+        validItem.expired = true;   // 送り側（toka_display）の印。表示は expiresAt と今の時刻で決める
+      }
 
       validItems.push(validItem);
     }
@@ -392,6 +395,37 @@
     return card;
   }
 
+  // 期限切れの未投稿稿の参照表示（設計 §4）：件数・選べる完成稿・予約済みには入れない。投稿に使う操作（本文をコピー）は付けず、題（本文の1行目）を開くと本文が読める。
+  function renderReferenceCard(item, doc) {
+    const card = doc.createElement("div");
+    card.className = "poststock-ref";
+    card.dataset.id = item.id;
+
+    const details = doc.createElement("details");
+    const summary = doc.createElement("summary");
+    const ps = doc.createElement("span");
+    ps.className = "poststock-ps";
+    ps.textContent = item.psId ? item.psId.toUpperCase() : "採番待ち";
+    summary.appendChild(ps);
+    const first = String(item.body).split(/\r?\n/).find(l => l.trim() !== "") || "";
+    const title = doc.createElement("span");
+    title.className = "poststock-ref-title";
+    title.textContent = " " + (first.length > 60 ? first.slice(0, 60) + "…" : first);
+    summary.appendChild(title);
+    const exp = doc.createElement("span");
+    exp.className = "poststock-exp";
+    exp.textContent = " 期限切れ " + formatDateTokyo(item.expiresAt);
+    summary.appendChild(exp);
+    details.appendChild(summary);
+
+    const body = doc.createElement("div");
+    body.className = "poststock-body";
+    body.textContent = item.body;
+    details.appendChild(body);
+    card.appendChild(details);
+    return card;
+  }
+
   function renderSection(state, options) {
     const doc = (options && options.document) || (typeof document !== "undefined" ? document : null);
     if (!doc) return null;
@@ -481,6 +515,22 @@
       }
     }
 
+    const expiredItems = items.filter(it => it.expiresAt <= now)
+      .sort((x, y) => (y.expiresAt - x.expiresAt) || (x.id < y.id ? -1 : 1));
+    if (expiredItems.length > 0) {
+      const refLabel = doc.createElement("div");
+      refLabel.className = "seclabel poststock-ref-label";
+      refLabel.innerHTML = '<span>期限切れ・参照用</span><span class="cnt">' + expiredItems.length + '</span><span class="ln"></span>';
+      section.appendChild(refLabel);
+      const note = doc.createElement("div");
+      note.className = "poststock-ref-note";
+      note.textContent = "投稿には使えません（選べる完成稿の本数・予約には入りません）。読むだけです。";
+      section.appendChild(note);
+      for (const item of expiredItems) {
+        section.appendChild(renderReferenceCard(item, doc));
+      }
+    }
+
     return section;
   }
 
@@ -500,6 +550,7 @@
     formatDateTokyo,
     copyToClipboard,
     renderCard,
+    renderReferenceCard,
     renderSection
   };
 });
