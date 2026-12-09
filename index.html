@@ -150,6 +150,18 @@
   .poststock-card .poststock-actions a{text-decoration:none; display:inline-flex; align-items:center}
   .poststock-status-box{background:var(--surface); border:1px solid var(--line-soft); border-radius:8px; padding:14px; text-align:center; color:var(--muted); margin:8px 0}
   .poststock-error-box{background:var(--surface); border:1px solid var(--late); border-radius:8px; padding:14px; text-align:center; color:var(--late); margin:8px 0}
+  .pick-section{margin-bottom:16px}
+  .pick-header{display:flex; align-items:center; gap:8px}
+  .pick-card{background:var(--surface); border:1px solid var(--line-soft); border-radius:11px; margin:8px 0; padding:12px 14px}
+  .pick-top{display:flex; align-items:center; gap:10px; margin-bottom:8px}
+  .pick-rank{font:600 11px/1 var(--mono); color:var(--accent); background:rgba(245,165,36,.12); border:1px solid rgba(245,165,36,.3); border-radius:6px; padding:3px 7px}
+  .pick-src,.pick-reasons,.pick-stale{font:11px/1.35 var(--mono); color:var(--muted)}
+  .pick-title{font-size:13.5px; line-height:1.55; color:var(--text); word-break:break-word; margin:4px 0}
+  .pick-claim{font-size:12.5px; line-height:1.5; color:var(--muted); word-break:break-word; margin:4px 0 8px}
+  .pick-actions{display:flex; gap:8px; margin-top:8px}
+  .pick-actions a{text-decoration:none; display:inline-flex; align-items:center}
+  .pick-status-box,.pick-empty{background:var(--surface); border:1px dashed var(--line-soft); border-radius:8px; padding:14px; text-align:center; color:var(--muted); margin:8px 0}
+  .pick-error-box{background:var(--surface); border:1px solid var(--late); border-radius:8px; padding:14px; text-align:center; color:var(--late); margin:8px 0}
   .poststock-empty{background:var(--surface); border:1px dashed var(--line-soft); border-radius:8px; padding:14px; text-align:center; color:var(--muted); margin:8px 0}
 
   /* ===== PC / 広い画面 ===== */
@@ -169,7 +181,7 @@
     .stream > .nowline,
     .stream > .empty,
     .stream > .sempty,
-    .stream > .poststock-section{ grid-column: 1 / -1; }
+    .stream > .poststock-section, .stream > .pick-section{ grid-column: 1 / -1; }
     /* gapで間隔を作るのでカード個別marginは消す */
     .stream > .card, .stream > .scard{ margin: 0; }
   }
@@ -296,6 +308,7 @@
   let TASKS=[]; let doneOpen=false;
   let STANDBY=[]; let view="tasks";
   let qualifiedState = { status: "absent", data: null, error: null };
+  let pickState = { status: "absent", data: null, error: null };
   let lastStandbyFetchTime = 0;
   let standbyFetchInFlight = null;
 
@@ -472,6 +485,13 @@
       });
       if (qSection) stream.appendChild(qSection);
     }
+    if (typeof PostStock !== "undefined" && PostStock.renderPickSection) {
+      const pSection = PostStock.renderPickSection(pickState, {
+        now: Math.floor(Date.now() / 1000),
+        document: document
+      });
+      if (pSection) stream.appendChild(pSection);
+    }
 
     if(!STANDBY.length){
       const emp = document.createElement("div");
@@ -506,6 +526,14 @@
         qualifiedState = { status: "error", data: null, error: err.message || String(err) };
       }
     }
+    if (typeof PostStock !== "undefined" && PostStock.parsePick) {
+      try {
+        const pk = PostStock.parsePick(text);
+        pickState = pk ? { status: "ready", data: pk, error: null } : { status: "absent", data: null, error: null };
+      } catch (err) {
+        pickState = { status: "error", data: null, error: err.message || String(err) };
+      }
+    }
     if(view==="standby") renderStandby();
   }
 
@@ -523,6 +551,7 @@
         loadStandby(t);
       } catch (e) {
         qualifiedState = { status: "error", data: null, error: e.message || String(e) };
+        pickState = { status: "error", data: null, error: e.message || String(e) };
         if (view === "standby") renderStandby();
       } finally {
         standbyFetchInFlight = null;
