@@ -515,7 +515,14 @@
       }
     }
 
-    const expiredItems = items.filter(it => it.expiresAt <= now)
+    // 同じ id は1回にまとめる（重なった時は期限の新しい方）
+    const expiredById = new Map();
+    for (const it of items) {
+      if (it.expiresAt > now) continue;
+      const prev = expiredById.get(it.id);
+      if (!prev || it.expiresAt > prev.expiresAt) expiredById.set(it.id, it);
+    }
+    const expiredItems = Array.from(expiredById.values())
       .sort((x, y) => (y.expiresAt - x.expiresAt) || (x.id < y.id ? -1 : 1));
     if (expiredItems.length > 0) {
       const refLabel = doc.createElement("div");

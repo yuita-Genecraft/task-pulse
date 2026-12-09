@@ -50,6 +50,21 @@ describe("期限切れの未投稿稿の参照表示", () => {
     assert.deepEqual(ids, [(5).toString(16).padStart(24, "0"), (6).toString(16).padStart(24, "0")]);
   });
 
+  test("3b. 同じ id が重なっても1回だけ（期限の新しい方）・期限内に同じ id があっても期限切れの節に出さない", () => {
+    const dup = it(5, "reserved", NOW - 100, "同じ稿・新しい期限");
+    const sec = render([it(5, "reserved", NOW - 9000, "同じ稿・古い期限"), dup, Object.assign({}, dup)]);
+    const refs = sec.querySelectorAll(".poststock-ref");
+    assert.equal(refs.length, 1);
+    assert.equal(refs[0].querySelector(".poststock-body").textContent, "同じ稿・新しい期限");
+    assert.match(sec.querySelector(".poststock-ref-label").textContent, /1/);
+  });
+
+  test("3c. 題は本文の最初の空でない行（先頭が空行でも題になる）", () => {
+    const sec = render([it(6, "reserved", NOW - 5, "\n\n  \n実際の1行目\n2行目")]);
+    assert.equal(sec.querySelector(".poststock-ref-title").textContent.trim(), "実際の1行目");
+    assert.equal(sec.querySelector(".poststock-ref .poststock-body").textContent, "\n\n  \n実際の1行目\n2行目");
+  });
+
   test("4. 期限切れが無ければ参照の節は出ない・0本でも空の表示は変わらない", () => {
     const sec = render([it(1, "qualified", NOW + 100, "選べる稿")]);
     assert.equal(sec.querySelector(".poststock-ref-label"), null);
