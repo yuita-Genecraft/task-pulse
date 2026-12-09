@@ -33,3 +33,16 @@ r1（aa42b9a）はBLOCK 3件。AGY06が不正なitemを黙って捨てず構造�
 完成稿のpsIdはMacの同期が採番し、同じ在庫idに固定する。画面の並び順では採番しない。新しい任意項目psId（例ps48）を大文字PS48で表示する。旧フィードの項目なしは採番待ちとして読める。指定されているが形式が不正な番号は構造エラーにする。本文コピー・画像リンク・期限・予約数は従来と同じ。
 
 AGY02がparser/表示と同じ5試験の照合を実装。独立Codex CLIレビュー後に既存Pagesへ反映し、実DriveのpsIdと画面ラベルを照合する。投稿済みの報告は元の在庫をpostedにし、通常の同期から外す。自動で公開投稿はしない。
+
+## 今日の候補と選定理由（TOKA_PICK_V1）
+
+xhassin-pipeline の `toka_display.py`（PR #235）が、完成稿の管理節の隣に 2 つ目の管理節を書く。区切りは次の 2 行で、その間は 1 行の JSON（version=1・syncedAt・date＝YYYY-MM-DD・items）。
+
+    <!--TOKA_PICK_V1_BEGIN-->
+    <!--TOKA_PICK_V1_END-->
+
+各 item：id・src・title・claim・url（空か https だけ）・reasons（文字列の配列＝選定理由）・score（数か null）。材料の本文（facts）は含めない。
+
+poststock.js の `parsePick` が読み、`renderPickSection` が「今日の候補 日付（N件）」の節を出す（順位・題・要旨・選定理由・点・出どころを開くリンク。文字は textContent で入れ、リンクは https だけ）。管理節なしは「候補の表示は準備中」、構造不正は「候補の読み込みエラー」で、どちらも 0 件と読み替えない。日付が今日（東京）でない時は「古い候補」の印を出す。完成稿の節とは独立で、候補の節が壊れていても完成稿は出る。新しい定期 poll・AI・費用は足さない。
+
+再実行：`node --test tests/pick.cjs`（5 件）。
