@@ -1,7 +1,9 @@
 // マップタブ（map-tab.js）を、実際の index.html と本物の Chrome（headless・スマホの幅 390）で確かめる。写しは作り物（公開 repo に本物の中身を置かない）。
 //   key    : 鍵なしは何も取らず 1 行だけ。鍵違いは中身なし。鍵は Authorization にだけ付き、URL・iframe に入らない
-//   frame  : sandbox="" ・CSP。写しの中の script・リンク・外の画像・フォームは、入っていても動かない
-//   time   : 30 分より古い・時計が進んだ・取り直しに失敗、のどれでも新しく見せない
+//   frame  : sandbox="" ・CSP。写しの中の style が外を読もうとしても出ない
+//   refuse : リンク・base・script・外の画像・フォームなどが 1 つでも在る写しは枠に入れない。画面を実際に押しても、外へ何も出ない
+//   time   : 30 分より古い・取り直しに失敗・時差の印が無い・文字でない・先の時刻、のどれでも新しく見せない
+//   fetch  : 固まった取得は切る。遅れた返答は、後の取得・タブを離れた後・鍵が消えた後の画面を書き換えない
 //   width  : 390 でページも写しも横にはみ出さない
 //   tabs   : ほかのタブと行き来して、出る枠はいつも 1 つ
 // 使い方: node --test tests/map-tab-chrome.cjs（Chrome が無ければ skip・CHROME=パス で指定可）
@@ -18,9 +20,31 @@ const CHROME = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/Ma
 const KEY = "map-e2e-key-0123456789";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const HTML = (process.env.MAP_HTML && fs.readFileSync(process.env.MAP_HTML, "utf8")) || "<style>body{margin:0;color:#fff}</style><h1>見本の写し</h1><details><summary>前の物 2 件</summary><p>中</p></details>";
-const EVIL = (port) => `<script>parent.postMessage('ran','*')</script><img src="http://127.0.0.1:${port}/leak-img" onerror="parent.postMessage('ran','*')"><style>body{background:url(http://127.0.0.1:${port}/leak-css)}</style><form action="http://127.0.0.1:${port}/leak-form"><button id="go">x</button></form><meta http-equiv="refresh" content="0;url=http://127.0.0.1:${port}/leak-refresh">`;
+const CSS = (port) => `<style>@import url(http://127.0.0.1:${port}/leak-import);body{background:url(http://127.0.0.1:${port}/leak-css)}</style><p style="background:url(http://127.0.0.1:${port}/leak-style)">x</p>`;
+// どれも画面いっぱいに広げて、実際に押す
+const FULL = 'style="position:fixed;inset:0;display:block;z-index:9;width:100%;height:100%"';
+const BAD = (port) => {
+  const o = `http://127.0.0.1:${port}`;
+  return {
+    link: `<a href="${o}/leak-link" ${FULL}>x</a>`,
+    "link in upper case": `<A HREF=${o}/leak-upper ${FULL}>x</A>`,
+    "link behind a quoted >": `<p title="a>b"><a title=">" href="${o}/leak-quoted" ${FULL}>x</a></p>`,
+    "base and a relative link": `<base href="${o}/"><a href="leak-base" ${FULL}>x</a>`,
+    area: `<img usemap="#m" ${FULL}><map name="m"><area shape="default" href="${o}/leak-area"></map>`,
+    "svg link": `<svg ${FULL}><a href="${o}/leak-svg"><rect width="999" height="999"/></a></svg>`,
+    form: `<form action="${o}/leak-form"><button ${FULL}>x</button></form>`,
+    refresh: `<meta http-equiv="refresh" content="0;url=${o}/leak-refresh">`,
+    script: `<script>parent.postMessage('ran','*')</script>`,
+    handler: `<p onclick="parent.postMessage('ran','*')" ${FULL}>x</p>`,
+    "handler on a second body": `<body onload="parent.postMessage('ran','*')">`,
+    image: `<img src="${o}/leak-img">`,
+    frame: `<iframe src="${o}/leak-frame"></iframe>`,
+    "meta after a closed page": `</body></html><head><meta http-equiv="refresh" content="0;url=${o}/leak-late"></head>`,
+    template: `<template><a href="${o}/leak-template">x</a></template>`,
+  };
+};
 
-test("map tab in real Chrome at phone width", { skip: !CHROME && "no Chrome", timeout: 120000 }, async () => {
+test("map tab in real Chrome at phone width", { skip: !CHROME && "no Chrome", timeout: 180000 }, async () => {
   const seen = [];
   let port = 0;
   let answer = () => ({ status: 404, body: "Not found" });
@@ -33,6 +57,7 @@ test("map tab in real Chrome at phone width", { skip: !CHROME && "no Chrome", ti
     seen.push({ url: req.url, auth: req.headers.authorization || "" });
     if (u.pathname === "/factory/map") {
       const a = req.headers.authorization === "Bearer " + KEY ? answer() : { status: 404, body: "Not found" };
+      if (a.hold) return void a.hold.push((b) => res.writeHead(b.status, { "content-type": "application/json" }).end(b.body));
       return void res.writeHead(a.status, { "content-type": "application/json" }).end(a.body);
     }
     if (u.pathname !== "/") return void res.writeHead(404).end("nf");
@@ -62,11 +87,14 @@ test("map tab in real Chrome at phone width", { skip: !CHROME && "no Chrome", ti
     await new Promise((r) => (ws.onopen = r));
     let id = 0;
     const pend = new Map();
+    const frames = new Set(); // sandbox の枠は別の相手なので、押す時はその枠へ直に送る（親へ送っても届かない）
     ws.onmessage = (m) => {
       const d = JSON.parse(m.data);
+      if (d.method === "Target.attachedToTarget" && d.params.targetInfo.type === "iframe") frames.add(d.params.sessionId);
+      if (d.method === "Target.detachedFromTarget") frames.delete(d.params.sessionId);
       if (d.id && pend.has(d.id)) (pend.get(d.id)(d), pend.delete(d.id));
     };
-    const send = (method, params = {}) => new Promise((r) => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+    const send = (method, params = {}, sessionId) => new Promise((r) => { const i = ++id; pend.set(i, r); ws.send(JSON.stringify({ id: i, method, params, sessionId })); });
     const ev = async (expression) => (await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })).result?.result?.value;
     const until = async (expression, what) => {
       for (let i = 0; i < 60; i++) {
@@ -76,6 +104,7 @@ test("map tab in real Chrome at phone width", { skip: !CHROME && "no Chrome", ti
       assert.fail(what + "：" + (await ev("document.querySelector('.mp-panel').innerText")));
     };
     await send("Page.enable");
+    await send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
     await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
     const open = async (hash) => {
       await send("Page.navigate", { url: "about:blank" });
@@ -141,12 +170,106 @@ test("map tab in real Chrome at phone width", { skip: !CHROME && "no Chrome", ti
     assert.match(await at(), /^OLD 古い写し/, "time alone makes it old");
     await ev("Date.now=__now");
 
-    answer = () => copy(0, HTML + EVIL(port));
+    // 写しの style が外を読もうとしても、CSP で出ない
+    answer = () => copy(0, HTML + CSS(port));
     await back();
-    await until("document.querySelector('.mp-frame').srcdoc.includes('leak-img')", "the hostile copy is in");
-    await sleep(1500);
-    assert.deepEqual(await ev("__msg"), [], "no script ran in the copy");
-    assert.deepEqual(seen.filter((s) => s.url.startsWith("/leak")), [], "nothing outside was loaded");
+    await until("document.querySelector('.mp-frame').srcdoc.includes('leak-css')", "the copy with outside styles is in");
+    await sleep(1000);
+    assert.deepEqual(seen.filter((s) => s.url.startsWith("/leak")), [], "no style loaded anything outside");
+
+    // 見せられない物が在る写しは、枠に入れない。画面の真ん中を実際に押しても、何も出ない
+    const press = async () => {
+      for (const to of [undefined, ...frames]) for (const type of ["mousePressed", "mouseReleased"]) await send("Input.dispatchMouseEvent", { type, x: 90, y: 200, button: "left", clickCount: 1 }, to);
+    };
+    for (const [name, html] of Object.entries(BAD(port))) {
+      answer = () => copy(0, HTML + html);
+      await open("#graph=" + KEY);
+      await tap("map");
+      await until("!document.querySelector('.mp-msg').hidden&&!document.querySelector('.mp-msg').textContent.includes('取っています')||" + HAS, name + ": an answer");
+      await sleep(400);
+      await press();
+      await sleep(400);
+      assert.deepEqual(seen.filter((s) => s.url.startsWith("/leak")), [], name + ": nothing goes outside when it is pressed");
+      assert.deepEqual(await ev("__msg"), [], name + ": nothing ran");
+      assert.equal(await ev(HAS), false, name + ": the copy is not shown");
+      assert.match(await msg(), /見せられない物/, name);
+    }
+
+    // 時刻：形が違う物は出さない。先の時刻は、新しいと言わない
+    const iso = (min) => new Date(Date.now() + min * 60000).toISOString();
+    const timed = (received_at, generated_at) => ({ status: 200, body: JSON.stringify({ received_at, map: { kind: "taskmap-screen", generated_at, html: HTML } }) });
+    const local = iso(9 * 60 - 1).slice(0, 19);
+    for (const [name, v] of [["no zone", local], ["a number", Date.now()], ["a year", 2027], ["a list", [iso(-1)]], ["null", null], ["another zone form", local + "+09:00"], ["a day only", iso(0).slice(0, 10)], ["a day that is not", "2026-02-31T00:00:00.000Z"], ["empty", ""]]) {
+      for (const a of [timed(v, iso(0)), timed(iso(0), v)]) {
+        answer = () => a;
+        await open("#graph=" + KEY);
+        await tap("map");
+        await until("document.querySelector('.mp-msg').textContent.includes('取れませんでした')", "time as " + name + " is refused");
+        assert.equal(await ev(HAS), false, name);
+      }
+    }
+    await open("#graph=" + KEY);
+    for (const [ahead, old] of [[1, false], [3, true], [600, true]]) {
+      answer = () => timed(iso(ahead), iso(ahead));
+      await tap("map");
+      await until(`document.querySelector('.mp-at').textContent.includes('${old ? "時刻が合いません" : "1 分以内"}')`, ahead + " min ahead");
+      assert.equal(await ev("document.querySelector('.mp-at').classList.contains('old')"), old, ahead + " min ahead");
+      assert.equal(/分以内|分前/.test(await at()), !old, await at());
+    }
+
+    // 遅い返答：後の取得が勝つ。離れた後・鍵が消えた後は、何も書き換えない
+    const hold = [];
+    const text = () => ev("(()=>{const f=document.querySelector('.mp-frame');return f?f.srcdoc:''})()");
+    const held = async (n, what) => { for (let i = 0; i < 40 && hold.length < n; i++) await sleep(50); assert.equal(hold.length, n, what); };
+    answer = () => ({ hold });
+    await open("#graph=" + KEY);
+    await tap("map");
+    await held(1, "the first is waiting");
+    answer = () => copy(1, "<p>後の写し</p>");
+    await back();
+    await until("(document.querySelector('.mp-frame')||{srcdoc:''}).srcdoc.includes('後の写し')", "a newer request is not thrown away while one waits");
+    hold[0](copy(0, "<p>遅れた写し</p>"));
+    await sleep(300);
+    assert.ok((await text()).includes("後の写し") && !(await at()).includes("替える"), "the late answer changes nothing");
+
+    answer = () => ({ hold });
+    await back();
+    await held(2, "one is waiting again");
+    await tap("tasks");
+    hold[1](copy(0, "<p>離れた後の写し</p>"));
+    await sleep(300);
+    assert.ok(!(await text()).includes("離れた後"), "an answer after leaving changes nothing");
+
+    answer = () => copy(1, "<p>後の写し</p>");
+    await tap("map");
+    await until(HAS, "shown again");
+    answer = () => ({ hold });
+    await back();
+    await held(3, "one is waiting");
+    const before = maps().length;
+    await ev("location.hash=''");
+    await until("!" + HAS + "&&document.querySelector('.mp-msg').textContent.includes('鍵つき')", "without the key the copy is gone at once");
+    hold[2](copy(0, "<p>鍵が消えた後の写し</p>"));
+    await sleep(300);
+    assert.equal(await ev(HAS), false, "and an answer after that does not bring it back");
+    assert.equal(maps().length, before, "nothing is fetched without a key");
+    answer = () => copy(1);
+    await ev(`location.hash='graph=${KEY}'`);
+    await until(HAS, "the key back brings it back");
+    await tap("tasks");
+    await ev("location.hash=''");
+    await sleep(100);
+    assert.equal(await ev(HAS), false, "also while another tab is open");
+
+    // 固まった取得は、時間で切れて「もう一度」が出る（20 秒の時計だけを早める）
+    answer = () => ({ hold });
+    await open("#graph=" + KEY);
+    await ev("window.__st=setTimeout;window.setTimeout=(f,ms,...a)=>__st(f,ms===20000?300:ms,...a)");
+    await tap("map");
+    await until("document.querySelector('.mp-msg').textContent.includes('取れませんでした')", "a stuck request ends by itself");
+    answer = () => copy(1);
+    await ev("document.querySelector('.mp-msg .mp-b').click()");
+    await until(HAS, "and もう一度 works");
 
     const visible = "JSON.stringify([...document.querySelectorAll('#stream,.tg-panel,.ch-panel,.cg-panel,.au-panel,.fx-panel,.mp-panel')].filter(e=>e.offsetParent!==null||e.getClientRects().length).map(e=>e.id==='stream'?'stream':e.className.split(' ')[0]))";
     for (const v of JSON.parse(await ev("JSON.stringify([...document.querySelectorAll('.tab')].map(t=>t.dataset.view))"))) {

@@ -6,9 +6,13 @@
 // 守っていること
 // - 鍵は、読むだけの鍵（# の後ろの #graph=…・工場タブと同じ）を、固定の送り先への Authorization ヘッダーにだけ使う。
 //   iframe に渡さない。localStorage などに書かない。console に出さない。
-// - 写しは sandbox=""（何も許さない）の iframe に入れる：script もフォームもリンクの移動も動かず、親の URL にも触れない。
+// - 写しは sandbox=""（何も許さない）の iframe に入れる：script もフォームも動かず、親の URL にも触れない。
 //   さらに CSP で、外の読み込みを全部断る（使えるのは、写しの中の style だけ）。
+// - sandbox も CSP も、枠の中のリンクで外へ移るのは止めない。だから枠に入れる前に、決めた印（要素）と属性だけで出来ているかを見て、
+//   ほかの物（a・area・base・script・img・on〜・href など）が 1 つでも在れば、その写しは出さない。送り手・受け手の検査には頼らない。
 // - いつの写しかは、このページが時刻から出す（写しの中の文字に頼らない）。30 分より古ければ「古い写し」の帯を出す。
+//   時差の印（Z）の付いた時刻だけを読む。先の時刻は、端末の時計の小さなずれ（2 分）までは許し、それより先は「時刻が合いません」と出す。
+// - 取得は 20 秒で切る。新しい取得・タブを離れた時・鍵が変わった時は、前の取得を捨てる（遅れた返答で画面を書き換えない）。
 // - 見ている間に新しい写しが来ても、読んでいる所が動かないよう、勝手に入れ替えない。
 (() => {
   "use strict";
@@ -17,7 +21,12 @@
   const MAX = 300 * 1024;
   const STALE_MS = 30 * 60 * 1000;
   const POLL_MS = 2 * 60 * 1000;
-  const HEAD = '<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">' +
+  const AHEAD_MS = 2 * 60 * 1000;
+  const WAIT_MS = 20000;
+  const TAGS = new Set("html head body style header main section footer div p span h1 h2 h3 h4 h5 h6 ul ol li dl dt dd details summary table caption thead tbody tfoot tr th td b strong i em s small u sub sup mark code pre time br hr wbr svg".split(" "));
+  const ATTR = /^(?:class|id|style|title|lang|dir|open|hidden|role|datetime|colspan|rowspan|scope|start|value|width|height|viewbox|data-[a-z0-9-]+|aria-[a-z-]+)$/i;
+  const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/;
+  const HEAD = '<!doctype html><html lang="ja"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">' +
     '<meta name="viewport" content="width=device-width,initial-scale=1"></head><body>';
 
   const tabs = document.getElementById("tabs");
@@ -57,10 +66,10 @@
   stream.insertAdjacentElement("afterend", panel);
 
   let frame = null;
-  let shown = null; // 出している写し {html, t}
+  let shown = null; // 出している写し {page, t}
   let next = null; // 見ている間に届いた、まだ出していない写し
   let failed = false;
-  let busy = false;
+  let going = null; // いまの取得（AbortController）。これと違う取得の返答は使わない
   let timer = 0;
 
   function readKey() {
@@ -84,14 +93,28 @@
     const m = Math.max(0, Math.floor(ms / 60000));
     return m < 1 ? "1 分以内" : m < 60 ? m + " 分前" : m < 48 * 60 ? Math.floor(m / 60) + " 時間 " + (m % 60) + " 分前" : Math.floor(m / 1440) + " 日前";
   }
+  // 枠に入れてよい写しか。枠と同じ文字列を、何も動かない・何も読まない DOMParser で読み、出来た物を全部見る
+  function still(page) {
+    const doc = new DOMParser().parseFromString(page, "text/html");
+    return [...doc.querySelectorAll("*")].every(
+      (e) => (e.localName === "meta" && e.parentNode === doc.head) || // HEAD の物だけ。写しは body の中なので、ここには入れない
+        (TAGS.has(e.localName) && [...e.attributes].every((a) => ATTR.test(a.name))));
+  }
+  // 時刻（ミリ秒）。文字でない・時差の印が無い・在りえない日は NaN
+  function time(v) {
+    if (typeof v !== "string" || !TIME.test(v)) return NaN;
+    const t = Date.parse(v);
+    return Number.isFinite(t) && new Date(t).toISOString().slice(0, 19) === v.slice(0, 19) ? t : NaN;
+  }
   // いつの写しか。新しい写しが来なくても、時間がたてば「古い写し」に変わる
   function drawAt() {
     if (!shown) return void (at.hidden = true);
     const age = Date.now() - shown.t;
-    const old = age > STALE_MS;
+    const ahead = age < -AHEAD_MS;
+    const old = age > STALE_MS || ahead;
     const when = new Date(shown.t).toLocaleString("ja-JP", { timeZone: "Asia/Tokyo", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
     at.classList.toggle("old", old);
-    at.textContent = (old ? "古い写し：" + when + "（" + ago(age) + "）。Mac が止まっているか、送れていません。今の様子ではありません。" : when + " の写し（" + ago(age) + "）") + (failed ? "　取り直せませんでした。" : "");
+    at.textContent = (ahead ? "時刻が合いません：写しの時刻（" + when + "）が、この端末の時計より先です。今の様子かどうか分かりません。" : old ? "古い写し：" + when + "（" + ago(age) + "）。Mac が止まっているか、送れていません。今の様子ではありません。" : when + " の写し（" + ago(age) + "）") + (failed ? "　取り直せませんでした。" : "");
     if (next) at.append(button("新しい写しに替える", () => show(next)));
     at.hidden = false;
   }
@@ -101,7 +124,7 @@
     f.title = "タスクマップの写し";
     f.setAttribute("sandbox", "");
     f.setAttribute("referrerpolicy", "no-referrer");
-    f.srcdoc = HEAD + copy.html + "</body></html>";
+    f.srcdoc = copy.page;
     if (frame) frame.replaceWith(f);
     else panel.append(f);
     frame = f;
@@ -116,48 +139,67 @@
     failed = false;
     drawAt();
   }
+  function stop() {
+    if (going) going.abort();
+    going = null;
+  }
   // swap：新しい写しをすぐ出す（タブを開いた時・ページに戻った時・押した時）。違えば、替えるかを人に任せる
   async function load(swap) {
-    if (busy) return;
     const key = readKey();
     if (!key) {
+      stop();
       clear();
       say("鍵つきのブックマークで開くと出ます。");
       return;
     }
-    busy = true;
+    if (going && !swap) return; // 2 分ごとの取り直しは、取得の途中なら次の回に任せる
+    stop();
+    const mine = (going = new AbortController());
+    const cut = setTimeout(() => mine.abort(), WAIT_MS);
+    let why = "写しを取れませんでした。";
     if (!shown) say("写しを取っています…");
     try {
-      const res = await fetch(URL_MAP, { method: "GET", headers: { authorization: "Bearer " + key }, credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store" });
+      const res = await fetch(URL_MAP, { method: "GET", headers: { authorization: "Bearer " + key }, credentials: "omit", referrerPolicy: "no-referrer", cache: "no-store", signal: mine.signal });
+      const buf = res.ok ? await res.arrayBuffer() : null;
+      if (going !== mine) return;
       if (res.status === 404) {
         clear();
         say("まだ写しが無いか、鍵が違います。", true);
         return;
       }
-      if (!res.ok) throw new Error("http");
-      const buf = await res.arrayBuffer();
+      if (!buf) throw new Error("http");
       if (buf.byteLength > MAX) throw new Error("size");
       const got = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buf));
       const m = got && got.map;
       // 作った時刻と受け取った時刻の、古い方で数える（どちらかの時計が進んでいても、新しく見せない）
-      const t = Math.min(Date.parse(got && got.received_at), Date.parse(m && m.generated_at));
+      const t = Math.min(time(got && got.received_at), time(m && m.generated_at));
       if (!m || m.kind !== "taskmap-screen" || typeof m.html !== "string" || !m.html || !Number.isFinite(t)) throw new Error("shape");
+      const page = HEAD + m.html + "</body></html>";
+      if (!still(page)) {
+        why = "届いた写しに、ここでは見せられない物（リンクなど）が在るので、出しません。";
+        throw new Error("active");
+      }
       failed = false;
-      const copy = { html: m.html, t };
+      const copy = { page, t };
       if (!shown || (swap && t !== shown.t)) show(copy);
       else next = t > shown.t ? copy : null;
     } catch {
+      if (going !== mine) return;
       failed = true;
-      if (!shown) say("写しを取れませんでした。", true);
+      if (!shown) say(why, true);
     } finally {
-      busy = false;
-      drawAt();
+      clearTimeout(cut);
+      if (going === mine) {
+        going = null;
+        drawAt();
+      }
     }
   }
 
   function leave() {
     if (panel.hidden) return;
     panel.hidden = true;
+    stop();
     clearInterval(timer);
     const wrap = document.querySelector(".wrap");
     wrap && wrap.classList.remove("v-map");
@@ -192,6 +234,16 @@
       const pn = document.getElementById("pname");
       if (pn && !panel.hidden) pn.textContent = "マップ";
     }, 0);
+  });
+  // URL の鍵が消えた・変わった時は、前の鍵で取った写しをすぐに消す
+  let lastKey = readKey();
+  window.addEventListener("hashchange", () => {
+    const key = readKey();
+    if (key === lastKey) return;
+    lastKey = key;
+    stop();
+    clear();
+    if (!panel.hidden) void load(true);
   });
   document.addEventListener("visibilitychange", () => {
     if (document.hidden || panel.hidden) return;
